@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
 from .database import Base, engine
-from .routers import auth, products, orders, addresses, wishlist, notifications, customers, analytics, payments, admin_email, password_reset, inventory_alerts, delivery, bestsellers, customer_segments
+from .routers import auth, products, orders, addresses, wishlist, notifications, customers, analytics, payments, admin_email, password_reset, inventory_alerts, delivery, bestsellers, customer_segments, refunds, signup_verification, google_login
 
 load_dotenv()
 
@@ -20,6 +20,7 @@ Base.metadata.create_all(bind=engine)
 _NEW_COLUMNS = {
     "products":  [("manufacture_date", "DATE"), ("expiry_date", "DATE"), ("sale_price", "FLOAT")],
     "riders":    [("phone", "VARCHAR(30)"), ("email", "VARCHAR(120)")],
+    "refund_requests": [("stock_action", "VARCHAR(20)")],
     "orders":    [("packed_at", "TIMESTAMP"), ("rider_id", "INTEGER"), ("dest_lat", "FLOAT"), ("dest_lng", "FLOAT"),
                   ("is_rush", "BOOLEAN DEFAULT FALSE"), ("delivered_at", "TIMESTAMP"), ("shipping_phone", "VARCHAR(30)")],
     "addresses": [("barangay", "VARCHAR(255)")],
@@ -67,6 +68,9 @@ app.include_router(inventory_alerts.router)
 app.include_router(delivery.router)
 app.include_router(bestsellers.router)
 app.include_router(customer_segments.router)
+app.include_router(refunds.router)
+app.include_router(signup_verification.router)
+app.include_router(google_login.router)
 
 # Expiry alerts run by themselves: a check shortly after startup, then every few hours
 inventory_alerts.start_scheduler()
