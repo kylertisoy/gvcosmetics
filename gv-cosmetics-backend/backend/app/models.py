@@ -250,3 +250,75 @@ class Rider(Base):
     lng = Column(Float, nullable=True)
     updated_at = Column(DateTime, nullable=True)       # when the last position arrived (UTC)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class RefundRequest(Base):
+    """A customer's request for a refund because the item they received was wrong or damaged.
+    Flow: Requested -> Approved (a rider is sent to collect the item and hand over the refund)
+    -> Completed, or Rejected / Cancelled. Photos and the chosen items are stored as JSON text.
+    order_id / user_id / rider_id are plain numbers (no foreign keys) so history is never blocked."""
+    __tablename__ = "refund_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    reason = Column(String, nullable=False)              # 'wrong_item' | 'damaged' | 'other'
+    comment = Column(Text, default="")
+    items_json = Column(Text, default="[]")              # [{item_id, product_id, name, qty, unit_price}]
+    amount = Column(Float, nullable=False, default=0.0)
+    images_json = Column(Text, default="[]")
+    status = Column(String, nullable=False, default="Requested", index=True)
+    admin_note = Column(Text, default="")
+    rider_id = Column(Integer, nullable=True)            # the rider sent to collect the item
+    created_at = Column(DateTime, default=datetime.utcnow)
+    decided_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    stock_action = Column(String, nullable=True)         # what happened to the returned items: 'restocked' | 'written_off'
+
+    @property
+    def items(self):
+        try:
+            return json.loads(self.items_json or "[]")
+        except ValueError:
+            return []
+
+    @property
+    def images(self):
+        try:
+            return json.loads(self.images_json or "[]")
+        except ValueError:
+            return []
+
+
+class SignupRequest(Base):
+    """A sign-up waiting for its emailed code. The account is only created once the customer types
+    the right code, so a typo'd or someone else's email address can never occupy an account.
+    Only a hash of the password and of the code are stored."""
+    __tablename__ = "signup_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, unique=True, nullable=False, index=True)
+    name = Column(String, nullable=False)
+    password_hash = Column(String, nullable=False)
+    code_hash = Column(String, nullable=False)
+    code_expires = Column(DateTime, nullable=False)
+    attempts = Column(Integer, default=0)
+    last_sent = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class StockAdjustment(Base):
+    """What happened to the stock of items that came back with a refund: put back on the shelf
+    ('restock') or thrown away as damaged ('damaged'). Kept as a record, so the Inventory page can
+    show how many units were lost. product_id is a plain number so deleting a product never fails."""
+    __tablename__ = "stock_adjustments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, nullable=True, index=True)
+    product_name = Column(String, nullable=False)
+    qty = Column(Integer, nullable=False)
+    kind = Column(String, nullable=False)                # 'restock' | 'damaged'
+    refund_id = Column(Integer, nullable=True, index=True)
+    order_number = Column(String, nullable=True)
+    reason = Column(String, nullable=True)               # the refund reason: 'wrong_item' | 'damaged' | 'other'
+    created_at = Column(DateTime, default=datetime.utcnow)
