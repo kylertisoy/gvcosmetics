@@ -1,23 +1,25 @@
 """
-Customer Analysis labels: New customer / Occasional buyer / Loyal customer.
+Best Sellers: the Top 10 products, worked out automatically from real sales and real reviews.
 
-  GET /customer-analysis   (admin) -> every customer's orders, items bought, products, total spent
-                                      and their label, plus the rules used
+  GET /bestsellers          -> the ranking for customers (rank, average stars; no sales numbers)
+  GET /bestsellers/admin    -> the same ranking with units sold and the score (admin only)
 
-A label is earned by buying MORE, not by a single purchase. It looks at how much a customer has
-bought in total (the quantity of items across all their orders) and whether they came back:
+How the ranking works (nothing to set by hand):
+  * Units sold in the last BESTSELLER_DAYS days (default 30) from orders that were not cancelled,
+    minus the units of any refund completed in that period.
+  * The average star rating from customers' reviews. A product with only a review or two is not
+    treated as a perfect 5.0: its average is pulled toward the shop-wide average until it has a few
+    reviews, so a single review counts for much less than many. Unreviewed products count as average.
+  * score = 70% sales (compared with the best seller) + 30% rating (out of 5).
+  * Only products that actually sold in that period qualify, and expired products are left out.
+  * Ties go to more units sold, then the higher rating, then the older product.
+The result is remembered for 60 seconds, so it follows new orders and reviews within a minute.
 
-    New customer      fewer than 3 items bought so far (including no purchases yet)
-    Occasional buyer  3 or more items bought
-    Loyal customer    10 or more items bought AND at least 2 separate orders
-                      (one big first order is not enough: they have to come back)
-
-Cancelled orders never count. Change the numbers with these Render settings if you like:
-    LOYAL_MIN_ITEMS (10)   LOYAL_MIN_ORDERS (2)   OCCASIONAL_MIN_ITEMS (3)
-
-No new table or column is needed: it is worked out from orders and their items.
+No new table or column is needed: it is calculated from orders, order items and ratings.
 """
 import os
+import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List
 
 from fastapi import APIRouter, Depends
@@ -31,77 +33,133 @@ except ImportError:                              # only in a stripped-down test 
 from .. import models, auth
 from ..database import get_db
 
-router = APIRouter(prefix="/customer-analysis", tags=["customer-analysis"])
+router = APIRouter(prefix="/bestsellers", tags=["bestsellers"])
 
-DEFAULTS = {"loyal_min_items": 10, "loyal_min_orders": 2, "occasional_min_items": 3}
+TOP_N = 10
+WEIGHT_SALES = 0.7
+WEIGHT_RATING = 0.3
+PRIOR_REVIEWS = 3            # how many "average" reviews every product starts with
+DEFAULT_PRIOR_RATING = 3.5   # used only when nobody has reviewed anything yet
+CACHE_SECONDS = 60
+PH_TZ = timezone(timedelta(hours=8))     # Philippines: UTC+8, no daylight saving
 
 
-def _env_int(name: str, default: int) -> int:
+def window_days() -> int:
     try:
-        value = int(os.getenv(name, ""))
-        return value if value >= 1 else default
+        return min(365, max(1, int(os.getenv("BESTSELLER_DAYS", "30"))))
     except ValueError:
-        return default
+        return 30
 
 
-def thresholds() -> Dict[str, int]:
-    th = {
-        "loyal_min_items": _env_int("LOYAL_MIN_ITEMS", DEFAULTS["loyal_min_items"]),
-        "loyal_min_orders": _env_int("LOYAL_MIN_ORDERS", DEFAULTS["loyal_min_orders"]),
-        "occasional_min_items": _env_int("OCCASIONAL_MIN_ITEMS", DEFAULTS["occasional_min_items"]),
-    }
-    if th["occasional_min_items"] >= th["loyal_min_items"]:       # nonsense settings: use the safe defaults
-        return dict(DEFAULTS)
-    return th
+def rank_best_sellers(products, units: Dict[int, int], rating_totals: Dict[int, list], today: date, top_n: int = TOP_N) -> List[dict]:
+    """The ranking itself (no database): products that sold, not expired, best score first.
+    units: product id -> units sold in the period; rating_totals: product id -> [sum of stars, count]."""
+    total_stars = sum(t[0] for t in rating_totals.values())
+    total_count = sum(t[1] for t in rating_totals.values())
+    shop_avg = (total_stars / total_count) if total_count else DEFAULT_PRIOR_RATING
 
+    eligible = []
+    for p in products:
+        sold = units.get(p.id, 0)
+        if sold <= 0:
+            continue                                   # a best seller must actually sell
+        if p.expiry_date and p.expiry_date < today:
+            continue                                   # expired products can't be bought
+        stars, count = rating_totals.get(p.id, (0, 0))
+        raw_avg = (stars / count) if count else 0.0
+        smoothed = (count * raw_avg + PRIOR_REVIEWS * shop_avg) / (count + PRIOR_REVIEWS)
+        eligible.append((p, sold, raw_avg, count, smoothed))
+    if not eligible:
+        return []
 
-def segment_for(orders: int, items: int, th: Dict[str, int] = None) -> str:
-    th = th or thresholds()
-    if items >= th["loyal_min_items"] and orders >= th["loyal_min_orders"]:
-        return "Loyal"
-    if items >= th["occasional_min_items"]:
-        return "Occasional"
-    return "New"
-
-
-def build_customer_stats(users, orders, th: Dict[str, int] = None) -> List[dict]:
-    """One row per customer: orders / items / different products / total spent / label."""
-    th = th or thresholds()
-    stats = {}
-    for o in orders:
-        if o.status == models.OrderStatus.Cancelled:
-            continue
-        s = stats.setdefault(o.user_id, {"orders": 0, "items": 0, "products": set(), "total": 0.0})
-        s["orders"] += 1
-        s["total"] += float(o.total or 0)
-        for item in o.items:
-            s["items"] += item.quantity or 0
-            if item.product_id:
-                s["products"].add(item.product_id)
+    top_units = max(e[1] for e in eligible)
     rows = []
-    for u in users:
-        s = stats.get(u.id, {"orders": 0, "items": 0, "products": set(), "total": 0.0})
+    for p, sold, raw_avg, count, smoothed in eligible:
+        score = WEIGHT_SALES * (sold / top_units) + WEIGHT_RATING * (smoothed / 5.0)
         rows.append({
-            "user_id": u.id,
-            "email": u.email,
-            "name": u.name,
-            "orders": s["orders"],
-            "items": s["items"],
-            "products": len(s["products"]),
-            "total": round(s["total"], 2),
-            "seg": segment_for(s["orders"], s["items"], th),
+            "product_id": p.id, "name": p.name, "units": sold,
+            "avg_rating": round(raw_avg, 2), "rating_count": count,
+            "rating_score": round(smoothed, 3), "score": round(score, 4),
         })
+    rows.sort(key=lambda r: (-r["score"], -r["units"], -r["rating_score"], r["product_id"]))
+    rows = rows[:top_n]
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
     return rows
 
 
+_cache = {"at": 0.0, "data": None}
+
+
+def compute_best_sellers(db: Session, force: bool = False) -> dict:
+    now_t = time.time()
+    if not force and _cache["data"] is not None and now_t - _cache["at"] < CACHE_SECONDS:
+        return _cache["data"]
+
+    days = window_days()
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    today = datetime.now(PH_TZ).date()
+
+    query = db.query(models.Order).filter(models.Order.created_at >= cutoff)
+    if selectinload is not None:
+        query = query.options(selectinload(models.Order.items))
+    units: Dict[int, int] = {}
+    for order in query.all():
+        if order.status == models.OrderStatus.Cancelled:
+            continue
+        for item in order.items:
+            if item.product_id:
+                units[item.product_id] = units.get(item.product_id, 0) + (item.quantity or 0)
+
+    # Refunded items no longer count as sold (refunds completed inside the same period)
+    for rf in db.query(models.RefundRequest).filter(models.RefundRequest.status == "Completed").all():
+        if rf.completed_at and rf.completed_at >= cutoff:
+            for it in rf.items:
+                pid = it.get("product_id")
+                if pid:
+                    units[pid] = max(0, units.get(pid, 0) - (it.get("qty") or 0))
+
+    rating_totals: Dict[int, list] = {}
+    for r in db.query(models.Rating).all():
+        t = rating_totals.setdefault(r.product_id, [0, 0])
+        t[0] += r.stars
+        t[1] += 1
+
+    data = {
+        "updated_at": datetime.utcnow().isoformat(),
+        "window_days": days,
+        "items": rank_best_sellers(db.query(models.Product).all(), units, rating_totals, today),
+    }
+    _cache["at"], _cache["data"] = now_t, data
+    return data
+
+
 @router.get("")
-def customer_analysis(
+def best_sellers(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(auth.get_current_user),
+):
+    """For customers: which products are the best sellers right now, and their rank."""
+    data = compute_best_sellers(db)
+    return {
+        "updated_at": data["updated_at"],
+        "window_days": data["window_days"],
+        "items": [
+            {"product_id": i["product_id"], "rank": i["rank"], "avg_rating": i["avg_rating"], "rating_count": i["rating_count"]}
+            for i in data["items"]
+        ],
+    }
+
+
+@router.get("/admin")
+def best_sellers_admin(
     db: Session = Depends(get_db),
     admin: models.User = Depends(auth.get_current_admin),
 ):
-    users = db.query(models.User).filter(models.User.role == models.Role.customer).all()
-    query = db.query(models.Order)
-    if selectinload is not None:
-        query = query.options(selectinload(models.Order.items))
-    th = thresholds()
-    return {"rules": th, "customers": build_customer_stats(users, query.all(), th)}
+    """For the admin: the same ranking with units sold and the score behind it."""
+    data = compute_best_sellers(db)
+    return {
+        **data,
+        "top_n": TOP_N,
+        "weights": {"sales": WEIGHT_SALES, "rating": WEIGHT_RATING},
+    }
