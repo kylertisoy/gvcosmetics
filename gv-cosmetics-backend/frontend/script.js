@@ -130,7 +130,7 @@ function mapOrder(o) {
     dbId: o.id,
     customer: o.customer_name || '',
     items: o.items.map(i => i.product_name).join(', '),
-    lines: o.items.map(i => ({ productId: i.product_id, name: i.product_name, qty: i.quantity, price: i.unit_price })),
+    lines: o.items.map(i => ({ itemId: i.id, productId: i.product_id, name: i.product_name, qty: i.quantity, price: i.unit_price })),
     total: o.total,
     date: formatOrderDate(o.created_at),
     createdAt: o.created_at,
@@ -634,43 +634,114 @@ attachDigitOnlyFields(['addr-phone']);
   passField.insertAdjacentElement('afterend', hint);
 })();
 
+/* ═══ SIGN UP WITH AN EMAILED CODE ═══
+   Step 1: name, email and password -> the server emails a 6-digit code.
+   Step 2: the customer types the code -> the account is created, already confirmed and approved,
+   so they can sign in straight away (no waiting for the admin). */
+let suEmail='', suTimer=null, suSecondsLeft=0;
+
+function suShowErr(step,msg){
+  const el=document.getElementById(step===1?'su-err':'su-err2');
+  el.textContent='❌ '+msg; el.style.display='block';
+}
+function suClearErr(){
+  ['su-err','su-err2'].forEach(id=>{ const e=document.getElementById(id); if(e) e.style.display='none'; });
+}
+function suShowStep(n){
+  document.getElementById('su-step1').classList.toggle('hidden',n!==1);
+  document.getElementById('su-step2').classList.toggle('hidden',n!==2);
+  document.getElementById('su-intro').style.display=n===1?'':'none';
+}
+function suStartCooldown(seconds){
+  const link=document.getElementById('su-resend');
+  clearInterval(suTimer);
+  suSecondsLeft=seconds;
+  const tick=()=>{
+    if(suSecondsLeft>0){ link.classList.add('disabled'); link.textContent='Resend code in '+suSecondsLeft+'s'; suSecondsLeft--; }
+    else { clearInterval(suTimer); link.classList.remove('disabled'); link.textContent='Resend code'; }
+  };
+  tick();
+  suTimer=setInterval(tick,1000);
+}
+function suGoToCodeStep(data){
+  suEmail=data.email;
+  suClearErr();
+  document.getElementById('su-code').value='';
+  document.getElementById('su-ok').textContent='We sent a 6-digit code to '+data.email+'. Type it below to finish creating your account. It expires in 10 minutes, and please check your Spam or Junk folder too.';
+  suShowStep(2);
+  suStartCooldown(data.resend_after||60);
+  document.getElementById('su-code').focus();
+}
+
 async function doRegister(){
   const name=document.getElementById('su-name').value.trim();
   const email=document.getElementById('su-email').value.trim().toLowerCase();
   const pass=document.getElementById('su-pass').value;
   const pass2=document.getElementById('su-pass2').value;
-  const err=document.getElementById('su-err');
+  suClearErr();
 
-  const showErr=(msg)=>{err.textContent='❌ '+msg;err.style.display='block';};
+  if(!name||!email||!pass){suShowErr(1,'Please fill in all fields.');return;}
+  if(pass.length<6){suShowErr(1,'Password must be at least 6 characters.');return;}
+  if(!/[A-Z]/.test(pass)){suShowErr(1,'Password must include at least 1 capital letter.');return;}
+  if(!/[^A-Za-z0-9]/.test(pass)){suShowErr(1,'Password must include at least 1 special character (e.g. ! @ # $ %).');return;}
+  if(pass!==pass2){suShowErr(1,'Passwords do not match.');return;}
 
-  if(!name||!email||!pass){showErr('Please fill in all fields.');return;}
-  if(pass.length<6){showErr('Password must be at least 6 characters.');return;}
-  if(!/[A-Z]/.test(pass)){showErr('Password must include at least 1 capital letter.');return;}
-  if(!/[^A-Za-z0-9]/.test(pass)){showErr('Password must include at least 1 special character (e.g. ! @ # $ %).');return;}
-  if(pass!==pass2){showErr('Passwords do not match.');return;}
-
+  const btn=document.getElementById('su-btn'), old=btn.textContent;
+  btn.disabled=true; btn.textContent='Sending the code...';
   let data;
   try {
-    data = await apiFetch('/auth/register', {
-      method:'POST',
-      body: JSON.stringify({ name, email, password: pass })
-    });
+    data = await apiFetch('/auth/signup/start', { method:'POST', body: JSON.stringify({ name, email, password: pass }) });
   } catch(e) {
-    showErr(e.message||'Could not create account.');
+    suShowErr(1,e.message||'Could not start sign-up. Please try again.');
     return;
+  } finally {
+    btn.disabled=false; btn.textContent=old;
   }
-  err.style.display='none';
+  suGoToCodeStep(data);
+}
 
-  // Registration no longer returns a token/user — new customer accounts are
-  // created as 'pending' and need an admin to approve them before they can log in.
-  showToast('✅ '+(data.detail||'Account created. Please wait for admin approval.'));
-
-  // reset the signup form + switch back to login view for next time
-  document.getElementById('su-name').value='';
-  document.getElementById('su-email').value='';
-  document.getElementById('su-pass').value='';
-  document.getElementById('su-pass2').value='';
+async function suConfirm(){
+  suClearErr();
+  const code=document.getElementById('su-code').value.trim();
+  if(!/^\d{6}$/.test(code)){ suShowErr(2,'Enter the 6-digit code from your email.'); return; }
+  const btn=document.getElementById('su-confirm-btn'), old=btn.textContent;
+  btn.disabled=true; btn.textContent='Checking...';
+  try {
+    await apiFetch('/auth/signup/confirm', { method:'POST', body: JSON.stringify({ email: suEmail, code }) });
+  } catch(e) {
+    suShowErr(2,e.message||'Could not confirm the code. Please try again.');
+    return;
+  } finally {
+    btn.disabled=false; btn.textContent=old;
+  }
+  clearInterval(suTimer);
+  const email=suEmail; suEmail='';
+  showToast('✅ Your account is ready! Please sign in.');
+  ['su-name','su-email','su-pass','su-pass2','su-code'].forEach(id=>{ document.getElementById(id).value=''; });
+  suShowStep(1);
   showLoginForm();
+  document.getElementById('inp-email').value=email;
+  document.getElementById('inp-pass').value='';
+  document.getElementById('inp-pass').focus();
+}
+
+async function suResend(){
+  if(suSecondsLeft>0||!suEmail) return;
+  suClearErr();
+  let data;
+  try { data = await apiFetch('/auth/signup/resend', { method:'POST', body: JSON.stringify({ email: suEmail }) }); }
+  catch(e){ suShowErr(2,e.message||'Could not send a new code.'); return; }
+  showToast('📧 We sent you a new code.');
+  suStartCooldown(data.resend_after||60);
+  document.getElementById('su-code').value='';
+  document.getElementById('su-code').focus();
+}
+function suBack(){
+  clearInterval(suTimer);
+  suEmail='';
+  suClearErr();
+  suShowStep(1);
+  document.getElementById('su-email').focus();
 }
 
 async function doLogin(){
@@ -704,17 +775,18 @@ async function doLogin(){
     document.getElementById('c-avatar').textContent=acc.initials;
     document.getElementById('prof-avatar-big').textContent=acc.initials;
     document.getElementById('c-username').textContent=acc.name.split(' ')[0];
-    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers]]);
+    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers], ['refunds',loadRefunds]]);
     loadCartFromStorage();updatePill();buildShop();renderAddrList();buildRecommendations();updateWishlistBadge();updateNotifBell();renderWishlist();
   } else {
     document.getElementById('screen-admin').classList.remove('hidden');
-    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers]]);
+    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers], ['refunds_done',loadCompletedRefunds]]);
     buildAdminAll();
   }
 }
 
 function doLogout(){
   disposeInlineTracks();
+  knownRefundIds=null;
   currentUser=null;cart={};cartFromWishlist={};myOrders=[];activeCat='All';
   authToken=null;localStorage.removeItem('gvci_token');
   document.getElementById('inp-email').value='';
@@ -791,7 +863,7 @@ function cPage(name,el){
   if(pg)pg.classList.add('active');
   if(el)el.classList.add('active');
   if(name==='cart')renderCart();
-  if(name==='orders')renderOrders();
+  if(name==='orders'){ renderOrders(); refreshRefunds(); }
   if(name==='profile')renderAddrList();
     if(name==='profile')renderAddrList();
   if(name==='wishlist'){
@@ -1591,6 +1663,7 @@ function renderOrders(){
       ${o.status==='Pending'?`<button class="btn-cancel-order" style="width:100%;margin-top:10px" onclick="openCancelModal(${o.dbId})">Cancel Order</button>`:''}
       ${o.status==='Cancelled'&&o.cancelReason?`<div class="oc-addr" style="color:var(--red,#DC2626)">✕ Cancelled: ${o.cancelReason}</div>`:''}
       ${trackHtml}
+      ${o.status==='Delivered'?refundBlockHtml(o):''}
       ${isSettled&&isOld?`<button class="btn-cancel-order" style="width:100%;margin-top:10px;background:none;border:1px solid var(--muted,#8A8580);color:var(--muted,#8A8580)" onclick="toggleOrderExpand('${o.id}')">▲ Minimize</button>`:''}
     </div>`;
   }).join('');
@@ -1710,8 +1783,8 @@ function computeTopProducts(period){
       r.revenue+=l.qty*l.price;
     });
   });
-  const rows=[...map.values()];
-  rows.forEach(r=>{ r.revenue=Math.round(r.revenue*100)/100; });
+  const rows=[...map.values()].filter(r=>r.units>0);               // refunds can only take a product down to zero
+  rows.forEach(r=>{ r.revenue=Math.max(0,Math.round(r.revenue*100)/100); });
   // Moving speed is relative to the best seller in the same period
   const best=Math.max(0,...rows.map(r=>r.units));
   rows.forEach(r=>{ r.status = r.units>=best*0.5 ? 'Fast Moving' : r.units>=best*0.2 ? 'Moderate' : 'Slow Moving'; });
@@ -1842,9 +1915,9 @@ function renderDbWeeklyChart(){
   const canvas=document.getElementById('ch-sales');
   if(!canvas) return;
   const start=weekStart(dbWeekOffset), end=new Date(start); end.setDate(end.getDate()+7);
-  const data=Array(7).fill(0); let total=0, count=0;
+  const data=Array(7).fill(0); let total=0, count=0, refunded=0;
   revenueOrders().forEach(o=>{
-    if(o.date>=start && o.date<end){ data[(o.date.getDay()+6)%7]+=o.total; total+=o.total; count++; }
+    if(o.date>=start && o.date<end){ data[(o.date.getDay()+6)%7]+=o.total; total+=o.total; if(o.isRefund) refunded-=o.total; else count++; }
   });
   const today=new Date(); today.setHours(0,0,0,0);
   const labels=WEEK_DAYS.map((nm,i)=>{
@@ -1855,7 +1928,7 @@ function renderDbWeeklyChart(){
   const last=new Date(start); last.setDate(last.getDate()+6);
   const fmt=d=>d.toLocaleDateString('en-PH',{month:'short',day:'numeric'});
   const sum=document.getElementById('db-week-sum');
-  if(sum) sum.textContent=`${fmt(start)} – ${fmt(last)} · ${fmtPeso(total)} · ${count} order${count===1?'':'s'}`;
+  if(sum) sum.textContent=`${fmt(start)} – ${fmt(last)} · ${fmtPeso(total)} · ${count} order${count===1?'':'s'}`+(refunded>0?` · ${fmtPeso(refunded)} refunded`:'');
   if(dbWeekChart) dbWeekChart.destroy();
   dbWeekChart=new Chart(canvas,{type:'bar',
     data:{labels,datasets:[{data,backgroundColor:'rgba(79,126,247,0.85)',borderRadius:6,label:'Revenue'}]},
@@ -1890,12 +1963,14 @@ function bestSellersCardHtml(){
 function adminDataSignature(){
   return ORDERS_DATA.map(o=>o.id+':'+o.status+':'+o.total+':'+(o.packedAt?1:0)).join('|')
     +'#'+PRODUCTS.length+':'+PRODUCTS.reduce((s,p)=>s+p.stock,0)+'#'+CUSTOMERS_DATA.map(c=>(c.email||'')+':'+(c.seg||'')).join(',')
-    +'#'+BEST_ADMIN.map(b=>b.product_id+':'+b.units+':'+b.rating_count+':'+b.avg_rating).join(',');
+    +'#'+BEST_ADMIN.map(b=>b.product_id+':'+b.units+':'+b.rating_count+':'+b.avg_rating).join(',')
+    +'#'+REFUNDS_DONE.map(r=>r.id+':'+r.amount).join(',');
 }
 async function refreshAdminData(name){
   const before=adminDataSignature();
   try{
-    if(name==='dashboard'||name==='analytics') await Promise.all([loadOrders(),loadProducts(),loadCustomers(),loadAdminBestSellers()]);
+    if(name==='dashboard'||name==='analytics') await Promise.all([loadOrders(),loadProducts(),loadCustomers(),loadAdminBestSellers(),loadCompletedRefunds()]);
+    else if(name==='inventory') await Promise.all([loadProducts(),loadStockLog()]);
     else if(name==='orders'||name==='packing') await loadOrders();
     else return false;
   }catch(e){ return false; }
@@ -1916,14 +1991,14 @@ function aPanel(name,el){
   document.querySelectorAll('.a-item').forEach(n=>n.classList.remove('on'));
   document.getElementById('ap-'+name).classList.add('on');
   el.classList.add('on');
-  const builders={dashboard:buildDashboard,analytics:buildAnalytics,products:buildProducts,orders:buildOrders,customers:buildCustomers,approvals:buildApprovals,inventory:buildInventory,packing:buildPacking,deliveries:buildDeliveries};
+  const builders={dashboard:buildDashboard,analytics:buildAnalytics,products:buildProducts,orders:buildOrders,customers:buildCustomers,approvals:buildApprovals,inventory:buildInventory,packing:buildPacking,deliveries:buildDeliveries,refunds:buildRefunds};
   // Opening a panel starts from the default view (Monthly, This Week, ...)
   if(name==='dashboard'){ dbTopPeriod='month'; dbTopMetric='units'; dbWeekOffset=0; }
   if(name==='analytics'){ anTopPeriod='month'; anTopMetric='units'; anRevMonth='all'; anRevYear=new Date().getFullYear(); }
   if(builders[name])builders[name]();
   if(name==='inventory') checkExpiryAlerts();
   // ...then quietly pull the latest orders and redraw if a customer has bought something since
-  if(name==='dashboard'||name==='analytics'||name==='orders'||name==='packing'){
+  if(name==='dashboard'||name==='analytics'||name==='orders'||name==='packing'||name==='inventory'){
     refreshAdminData(name).then(changed=>{
       const active=document.querySelector('.a-panel.on');
       if(changed && active && active.id==='ap-'+name && builders[name]) builders[name]();
@@ -1931,17 +2006,17 @@ function aPanel(name,el){
   }
 }
 
-function buildAdminAll(){buildDashboard();refreshAdminNotifBadge();updatePackingBadge();checkExpiryAlerts();}
+function buildAdminAll(){buildDashboard();refreshAdminNotifBadge();updatePackingBadge();checkExpiryAlerts();pollRefunds();}
 
 /* DASHBOARD */
 function buildDashboard(){
-  const totalRev=ORDERS_DATA.filter(o=>o.status!=='Cancelled').reduce((s,o)=>s+o.total,0);
+  const totalRev=netRevenueAllTime();
   const totalOrds=ORDERS_DATA.length;
   const pending=ORDERS_DATA.filter(o=>o.status==='Pending').length;
   const el=document.getElementById('ap-dashboard');
   el.innerHTML=`<div class="a-title">Dashboard</div>
     <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Total Revenue</div><div class="kpi-val">${fmtPeso(totalRev)}</div><div class="kpi-sub up">▲ All time</div></div>
+      <div class="kpi"><div class="kpi-label">Total Revenue</div><div class="kpi-val">${fmtPeso(totalRev)}</div><div class="kpi-sub up">▲ All time${refundedTotal()>0?' · after '+fmtPeso(refundedTotal())+' refunded':''}</div></div>
       <div class="kpi"><div class="kpi-label">Total Orders</div><div class="kpi-val">${totalOrds}</div><div class="kpi-sub">${pending} pending</div></div>
       <div class="kpi"><div class="kpi-label">Total Products</div><div class="kpi-val">${PRODUCTS.length}</div><div class="kpi-sub">${PRODUCTS.filter(p=>p.stock<30).length} low stock</div></div>
       <div class="kpi"><div class="kpi-label">Customers</div><div class="kpi-val">${CUSTOMERS_DATA.length}</div><div class="kpi-sub up">▲ Active</div></div>
@@ -2007,8 +2082,24 @@ function orderLocalDate(iso){
   const d=new Date(s);
   return isNaN(d)?null:d;
 }
+/* Refunds reduce sales. Each COMPLETED refund (the item was collected and the refund given) is counted on the
+   day it was completed, as negative revenue and negative units, so the Dashboard and Analytics show NET sales. */
+let REFUNDS_DONE=[];
+async function loadCompletedRefunds(){
+  try { REFUNDS_DONE=await apiFetch('/refunds/completed'); }
+  catch(e){ console.warn('Completed refunds not loaded:',e.message); }       // quiet: figures just show gross sales
+}
+function refundedTotal(){ return REFUNDS_DONE.reduce((s,r)=>s+(Number(r.amount)||0),0); }
+function netRevenueAllTime(){
+  return Math.max(0,(ORDERS_DATA||[]).filter(o=>o.status!=='Cancelled').reduce((s,o)=>s+(Number(o.total)||0),0)-refundedTotal());
+}
+function refundEntries(){
+  return REFUNDS_DONE.map(r=>({total:-(Number(r.amount)||0),date:orderLocalDate(r.completed_at),isRefund:true,
+    lines:(r.items||[]).map(i=>({productId:i.product_id,name:i.name,qty:-(i.qty||0),price:i.unit_price||0}))})).filter(e=>e.date);
+}
 function revenueOrders(){
-  return (ORDERS_DATA||[]).filter(o=>o.status!=='Cancelled').map(o=>({total:Number(o.total)||0,date:orderLocalDate(o.createdAt),lines:o.lines||[]})).filter(o=>o.date);
+  const sales=(ORDERS_DATA||[]).filter(o=>o.status!=='Cancelled').map(o=>({total:Number(o.total)||0,date:orderLocalDate(o.createdAt),lines:o.lines||[],isRefund:false})).filter(o=>o.date);
+  return sales.concat(refundEntries());
 }
 const REVENUE_YEAR_FROM=2025, REVENUE_YEAR_TO=2035;
 function revenueYears(){
@@ -2053,9 +2144,10 @@ function renderAnRevenueChart(){
     title='Daily Revenue — '+MONTH_NAMES[month]+' '+year;
   }
   const total=orders.reduce((s,o)=>s+o.total,0);
+  const orderCount=orders.filter(o=>!o.isRefund).length, refundedHere=orders.filter(o=>o.isRefund).reduce((s,o)=>s-o.total,0);
   const t=document.getElementById('an-rev-title'); if(t) t.textContent=title;
   const sum=document.getElementById('an-rev-sum');
-  if(sum) sum.textContent=`Total: ₱${total.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})} · ${orders.length} order${orders.length===1?'':'s'}`;
+  if(sum) sum.textContent=`Total: ₱${total.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})} · ${orderCount} order${orderCount===1?'':'s'}`+(refundedHere>0?` · ₱${refundedHere.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})} refunded`:'');
 
   if(anRevChart) anRevChart.destroy();
   anRevChart=new Chart(canvas,{type:'line',
@@ -2069,10 +2161,12 @@ function renderAnRevenueChart(){
 /* This calendar month vs last month, from real orders */
 function monthlyStats(){
   const now=new Date(), thisStart=new Date(now.getFullYear(),now.getMonth(),1), prevStart=new Date(now.getFullYear(),now.getMonth()-1,1);
-  const cur={rev:0,n:0}, prev={rev:0,n:0};
+  const cur={rev:0,n:0,refunded:0}, prev={rev:0,n:0,refunded:0};
   revenueOrders().forEach(o=>{
-    if(o.date>=thisStart){ cur.rev+=o.total; cur.n++; }
-    else if(o.date>=prevStart){ prev.rev+=o.total; prev.n++; }
+    const b=o.date>=thisStart?cur:o.date>=prevStart?prev:null;
+    if(!b) return;
+    b.rev+=o.total;
+    if(o.isRefund) b.refunded-=o.total; else b.n++;
   });
   return {cur,prev};
 }
@@ -2089,7 +2183,7 @@ function buildAnalytics(){
   const repeatPct=buyers.length?Math.round(repeatBuyers.length/buyers.length*100):0;
   el.innerHTML=`<div class="a-title">Analytics & Reports</div>
     <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Monthly Revenue</div><div class="kpi-val">${fmtPeso(ms.cur.rev)}</div>${changeSub(ms.cur.rev,ms.prev.rev,'No sales last month')}</div>
+      <div class="kpi"><div class="kpi-label">Monthly Revenue</div><div class="kpi-val">${fmtPeso(ms.cur.rev)}</div>${changeSub(ms.cur.rev,ms.prev.rev,'No sales last month')}${ms.cur.refunded>0?`<div class="kpi-sub dn">−${fmtPeso(ms.cur.refunded)} refunded this month</div>`:''}</div>
       <div class="kpi"><div class="kpi-label">Monthly Orders</div><div class="kpi-val">${ms.cur.n}</div>${changeSub(ms.cur.n,ms.prev.n,'No orders last month')}</div>
       <div class="kpi"><div class="kpi-label">Avg Order Value</div><div class="kpi-val">${fmtPeso(ms.cur.n?ms.cur.rev/ms.cur.n:0)}</div><div class="kpi-sub">${ms.cur.n?'Per order this month':'No orders this month'}</div></div>
       <div class="kpi"><div class="kpi-label">Repeat Buyers</div><div class="kpi-val">${repeatPct}%</div><div class="kpi-sub up">${repeatBuyers.length} of ${buyers.length} buyer${buyers.length===1?'':'s'} ordered 2+ times</div></div>
@@ -2777,10 +2871,142 @@ function buildCustomers(){
       </tbody></table></div>`;
 }
 
+/* ═══ REFUNDS (admin) ═══
+   Requests come in with the customer's photos. The admin approves (and picks the rider who goes back
+   to the customer, usually the one who delivered it) or rejects with a reason. The customer and the
+   rider are told automatically. The sidebar shows how many are waiting, and a pop-up announces new ones. */
+let ADMIN_REFUNDS=[], ADMIN_REFUND_RIDERS=[], refundSig='', knownRefundIds=null;
+const REFUND_COLORS={Requested:'#F59E0B',Approved:'#2563EB',Completed:'#16A34A',Rejected:'#DC2626',Cancelled:'#9CA3AF'};
+
+function updateRefundBadge(n){
+  const el=document.getElementById('a-item-refunds');
+  if(el) el.textContent='Refunds'+(n?' ('+n+')':'');
+}
+async function pollRefunds(){
+  if(!currentUser||currentUser.role!=='admin') return;
+  let d;
+  try { d=await apiFetch('/refunds/pending'); } catch(e){ return; }      // quiet: nothing to show if it can't load
+  updateRefundBadge(d.pending);
+  if(knownRefundIds===null){
+    if(d.pending>0) showToast('🔔 '+d.pending+' refund request'+(d.pending===1?'':'s')+' waiting for your decision.');
+  } else {
+    d.items.forEach(i=>{ if(!knownRefundIds.has(i.id)) showToast('🔔 New refund request: '+(i.order_number||'')); });
+  }
+  knownRefundIds=new Set(d.items.map(i=>i.id));
+}
+setInterval(()=>{ if(!document.hidden) pollRefunds(); },60000);
+
+function refundRowHtml(r){
+  const riders=ADMIN_REFUND_RIDERS;
+  const current=r.status==='Requested'?(riders.some(x=>x.id===r.original_rider_id)?r.original_rider_id:null):r.rider_id;
+  const select=`<select id="rf-rider-${r.id}" class="period-select"><option value="">— no rider yet —</option>${riders.map(x=>`<option value="${x.id}" ${x.id===current?'selected':''}>${escHtml(x.name)}${x.live?' (live)':''}</option>`).join('')}</select>`;
+  const photos=(r.images||[]).map((src,i)=>`<img class="rf-thumb" src="${escHtml(src)}" alt="Photo ${i+1}" onclick="viewRefundPhoto(${r.id},${i})">`).join('');
+  const cash=r.payment_method==='cod'
+    ?'<span style="color:#B45309">💵 Cash: the rider hands over the refund</span>'
+    :'<span style="color:#1D4ED8">💳 Paid online: send the refund to their payment method yourself</span>';
+  let action='—';
+  if(r.status==='Requested') action=`<div class="rf-act">${select}<button class="btn-save-inline" onclick="approveRefund(${r.id})">✅ Approve & notify rider</button><button class="btn-del" onclick="rejectRefund(${r.id})">✖ Reject</button></div>`;
+  else if(r.status==='Approved') action=`<div class="rf-act"><span style="font-size:12px;color:#475569">${r.rider?'Rider: <b>'+escHtml(r.rider.name)+'</b>':'<span style="color:#DC2626">No rider assigned yet</span>'}</span>${select}<button class="btn-edit" onclick="assignRefundRider(${r.id})">🚚 ${r.rider?'Change rider':'Assign rider'}</button></div>`;
+  else if(r.status==='Completed'){
+    const st=r.stock_action==='restocked'?'<span style="color:#16A34A">↩ Put back in stock</span>':r.stock_action==='written_off'?'<span style="color:#B91C1C">🗑 Written off (damaged)</span>':'<span style="color:#B45309">⚠️ Stock not decided yet</span>';
+    action=`<div class="rf-act"><span style="font-size:12px;color:#16A34A">Done ${r.completed_at?new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(r.completed_at)?r.completed_at:r.completed_at+'Z').toLocaleDateString('en-PH',{month:'short',day:'numeric'}):''}</span>
+      <span style="font-size:12px">${st}</span>
+      ${r.stock_action!=='restocked'?`<button class="btn-edit" onclick="setRefundStock(${r.id},'restocked')">↩ Put back in stock</button>`:''}
+      ${r.stock_action!=='written_off'?`<button class="btn-del" onclick="setRefundStock(${r.id},'written_off')">🗑 Write off</button>`:''}</div>`;
+  }
+  else if(r.status==='Rejected') action=`<span style="font-size:12px;color:#64748B">${escHtml(r.admin_note)}</span>`;
+  const phone=r.customer_phone?`<a href="tel:${String(r.customer_phone).replace(/[^0-9+]/g,'')}" style="color:#0369A1">📞 ${escHtml(r.customer_phone)}</a>`:'<span style="color:#94A3B8">no phone</span>';
+  return `<tr>
+    <td style="min-width:170px"><b style="color:var(--admin-accent)">${escHtml(r.order_number)}</b><div>${escHtml(r.customer||'')}</div><div style="font-size:12px">${phone}</div><div style="font-size:11.5px;color:#64748B">${escHtml(r.address||'')}</div></td>
+    <td style="min-width:200px"><b>${escHtml(r.reason_label)}</b><div style="font-size:12.5px;color:#475569;margin:3px 0 6px">${escHtml(r.comment||'')}</div>${photos}</td>
+    <td style="min-width:170px;font-size:12.5px">${(r.items||[]).map(i=>i.qty+' × '+escHtml(i.name)).join('<br>')}<div style="font-weight:700;margin:4px 0">${fmtPeso(r.amount)}</div><div style="font-size:11.5px">${cash}</div></td>
+    <td><span class="dv-badge" style="background:${REFUND_COLORS[r.status]||'#9CA3AF'}">${escHtml(r.status)}</span></td>
+    <td>${action}</td></tr>`;
+}
+function renderAdminRefunds(){
+  const body=document.getElementById('rf-body'); if(!body) return;
+  const by=s=>ADMIN_REFUNDS.filter(r=>r.status===s).length;
+  body.innerHTML=`<div class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">Waiting for you</div><div class="kpi-val ${by('Requested')?'dn':''}">${by('Requested')}</div><div class="kpi-sub">Approve or reject</div></div>
+      <div class="kpi"><div class="kpi-label">Approved</div><div class="kpi-val">${by('Approved')}</div><div class="kpi-sub">Rider is going back to the customer</div></div>
+      <div class="kpi"><div class="kpi-label">Completed</div><div class="kpi-val up">${by('Completed')}</div><div class="kpi-sub">Item collected, refund given${ADMIN_REFUNDS.filter(r=>r.status==='Completed'&&!r.stock_action).length?' · '+ADMIN_REFUNDS.filter(r=>r.status==='Completed'&&!r.stock_action).length+' need a stock decision':''}</div></div>
+      <div class="kpi"><div class="kpi-label">Rejected</div><div class="kpi-val">${by('Rejected')}</div><div class="kpi-sub">Customer was told why</div></div>
+    </div>
+    <div class="tbl-wrap"><div class="tbl-head"><h3>Refund Requests</h3></div>
+      <table class="a-table"><thead><tr><th>Order & Customer</th><th>Problem & Photos</th><th>Items & Amount</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody>${ADMIN_REFUNDS.length?ADMIN_REFUNDS.map(refundRowHtml).join(''):'<tr><td colspan="5" style="text-align:center;padding:28px;color:#64748B">No refund requests. 🎉</td></tr>'}</tbody></table></div>`;
+}
+async function refreshAdminRefunds(force){
+  let d;
+  try { d=await apiFetch('/refunds'); }
+  catch(e){ const b=document.getElementById('rf-body'); if(b) b.textContent='⚠️ Could not load refunds: '+e.message; return; }
+  ADMIN_REFUNDS=d.refunds; ADMIN_REFUND_RIDERS=d.riders;
+  const sig=JSON.stringify([d.refunds.map(r=>[r.id,r.status,r.rider_id,r.stock_action]),d.riders.map(r=>[r.id,r.name,r.live])]);
+  if(force||sig!==refundSig){ refundSig=sig; renderAdminRefunds(); }
+  updateRefundBadge(d.refunds.filter(r=>r.status==='Requested').length);
+}
+async function buildRefunds(){
+  document.getElementById('ap-refunds').innerHTML=`<div class="a-title">Refunds</div>
+    <div style="font-size:13px;color:#64748B;margin:-6px 0 16px">Customers can ask for a refund when the item they received is wrong or damaged. Approve it and choose a rider (the one who delivered it is preselected): the rider and the customer are told automatically, and the rider goes back to collect the item and give the refund.</div>
+    <div id="rf-body">Loading…</div>`;
+  refundSig='';
+  await refreshAdminRefunds(true);
+}
+function viewRefundPhoto(refundId,index){
+  const r=ADMIN_REFUNDS.find(x=>x.id===refundId); if(!r||!r.images[index]) return;
+  document.getElementById('photo-modal-body').innerHTML=
+    `<img src="${escHtml(r.images[index])}" alt="Refund photo" style="width:100%;max-height:70vh;object-fit:contain;background:#000;border-radius:8px 8px 0 0">
+     <div style="padding:14px 20px"><b>${escHtml(r.order_number)}</b> · ${escHtml(r.reason_label)}<div style="font-size:12px;color:#64748B;margin-top:3px">Photo ${index+1} of ${r.images.length}</div></div>`;
+  document.getElementById('photo-modal-bg').classList.add('open');
+}
+async function refundAction(path,body,okMsg){
+  try { await apiFetch(path,{ method:'POST', body: JSON.stringify(body) }); }
+  catch(e){ showToast('⚠️ '+e.message); await refreshAdminRefunds(true); return false; }
+  showToast(okMsg); await refreshAdminRefunds(true); return true;
+}
+async function setRefundStock(id,action){
+  const r=ADMIN_REFUNDS.find(x=>x.id===id); if(!r) return;
+  const items=(r.items||[]).map(i=>i.qty+' × '+i.name).join(', ');
+  const msg=action==='restocked'
+    ?'Put these items back into stock?\n\n'+items+'\n\nTheir quantity is added to the products\' stock.'
+    :'Write these items off as damaged?\n\n'+items+'\n\nThey can\'t be sold again'+(r.stock_action==='restocked'?', so the stock you added earlier is taken back off.':' and are NOT added to stock.');
+  if(!confirm(msg)) return;
+  try { await apiFetch('/refunds/'+id+'/stock',{ method:'POST', body: JSON.stringify({ action }) }); }
+  catch(e){ showToast('⚠️ '+e.message); return; }
+  showToast(action==='restocked'?'↩ Put back in stock.':'🗑 Written off as damaged.');
+  await Promise.all([loadProducts(),loadStockLog(),refreshAdminRefunds(true)]);
+}
+function selectedRefundRider(id){
+  const el=document.getElementById('rf-rider-'+id), v=el?el.value:'';
+  return v?parseInt(v):null;
+}
+function approveRefund(id){
+  const rider=selectedRefundRider(id);
+  return refundAction('/refunds/'+id+'/decide',{approve:true,rider_id:rider},rider?'✅ Approved. The rider and the customer were notified.':'✅ Approved. Choose a rider when you are ready.');
+}
+function rejectRefund(id){
+  const note=prompt('Why is this refund not approved? The customer will read this:');
+  if(note===null) return;
+  if(note.trim().length<3){ showToast('Please write a reason for the customer.'); return; }
+  return refundAction('/refunds/'+id+'/decide',{approve:false,note:note.trim()},'Request rejected. The customer was told.');
+}
+function assignRefundRider(id){
+  const rider=selectedRefundRider(id);
+  if(!rider){ showToast('Choose a rider first.'); return; }
+  return refundAction('/refunds/'+id+'/assign',{rider_id:rider},'🚚 The rider and the customer were notified.');
+}
+// While the admin is on the Refunds screen, check for changes every 30 seconds
+setInterval(()=>{
+  if(!currentUser||currentUser.role!=='admin'||document.hidden) return;
+  const p=document.querySelector('.a-panel.on');
+  if(p&&p.id==='ap-refunds') refreshAdminRefunds(false);
+},30000);
+
 /* PENDING APPROVALS */
 async function buildApprovals(){
   const el=document.getElementById('ap-approvals');
   el.innerHTML=`<div class="a-title">Pending Approvals</div>
+    <div style="font-size:13px;color:#64748B;margin:-6px 0 16px;line-height:1.6">New customers no longer wait here: they confirm their email with a code during sign-up and are approved automatically. This list only shows older sign-ups that were still waiting.</div>
     <div class="tbl-wrap"><div class="tbl-head"><h3>Customer Signups Awaiting Approval</h3></div>
       <table class="a-table"><thead><tr><th>Name</th><th>Email</th><th>Signed Up</th><th>Actions</th></tr></thead>
       <tbody id="appr-tbody"><tr><td colspan="4" style="text-align:center;color:#64748B">Loading…</td></tr></tbody></table></div>`;
@@ -2861,6 +3087,26 @@ function toggleExpiryRisk(){
   invRiskOnly=!invRiskOnly;
   buildInventory();
 }
+/* Units that came back with refunds: put back on the shelf, or written off as damaged */
+let STOCK_LOG={totals:{restocked_30d:0,damaged_30d:0,restocked_all:0,damaged_all:0},adjustments:[]};
+async function loadStockLog(){
+  try { STOCK_LOG=await apiFetch('/refunds/stock-log'); }
+  catch(e){ console.warn('Stock log not loaded:',e.message); }
+}
+function stockLogRowsHtml(){
+  if(!STOCK_LOG.adjustments.length) return '<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748B">No returned or damaged items yet. They appear here when a rider brings back a refunded item.</td></tr>';
+  return STOCK_LOG.adjustments.slice(0,15).map(a=>{
+    const when=a.created_at?new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(a.created_at)?a.created_at:a.created_at+'Z').toLocaleDateString('en-PH',{month:'short',day:'numeric'}):'';
+    const what=a.kind==='restock'?'<span class="badge bg-green">↩ Put back in stock</span>':'<span class="badge bg-red">🗑 Written off (damaged)</span>';
+    return `<tr><td>${when}</td><td style="font-weight:500">${escHtml(a.product_name)}</td><td>${a.qty}</td><td>${what}</td><td style="color:var(--admin-accent);font-weight:600">${escHtml(a.order_number||'')}</td><td style="font-size:12px;color:#64748B">${escHtml(a.reason_label)}</td></tr>`;
+  }).join('');
+}
+function updateStockLogUI(){
+  const r=document.getElementById('inv-k-restock'), d=document.getElementById('inv-k-damaged'), b=document.getElementById('inv-stocklog-body');
+  if(r) r.textContent=STOCK_LOG.totals.restocked_30d;
+  if(d) d.textContent=STOCK_LOG.totals.damaged_30d;
+  if(b) b.innerHTML=stockLogRowsHtml();
+}
 function buildInventory(){
   const totalUnits=PRODUCTS.reduce((s,p)=>s+p.stock,0);
   const lowStock=PRODUCTS.filter(p=>p.stock<30&&p.stock>0);
@@ -2875,6 +3121,8 @@ function buildInventory(){
       <div class="kpi"><div class="kpi-label">Total Units</div><div class="kpi-val">${totalUnits.toLocaleString()}</div></div>
       <div class="kpi"><div class="kpi-label">⚠️ Near Expiry (≤${NEAR_EXPIRY_DAYS}d)</div><div class="kpi-val dn">${nearExp.length}</div></div>
       <div class="kpi"><div class="kpi-label">⛔ Expired</div><div class="kpi-val dn">${expired.length}</div></div>
+      <div class="kpi"><div class="kpi-label">↩ Returned to Stock (30d)</div><div class="kpi-val up" id="inv-k-restock">${STOCK_LOG.totals.restocked_30d}</div><div class="kpi-sub">Wrong-item refunds: units put back</div></div>
+      <div class="kpi"><div class="kpi-label">🗑 Written Off · Damaged (30d)</div><div class="kpi-val dn" id="inv-k-damaged">${STOCK_LOG.totals.damaged_30d}</div><div class="kpi-sub">Damaged refunds: not put back</div></div>
     </div>
     ${lowStock.length||outStock.length?`<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#B91C1C;font-weight:500">⚠️ ${lowStock.length} products are low on stock and ${outStock.length} are out of stock. Please reorder.</div>`:''}
     ${expired.length||nearExp.length?`<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#B91C1C;font-weight:500">⛔ ${expired.length} product(s) have already expired and ${nearExp.length} are expiring within ${NEAR_EXPIRY_DAYS} days. Review stock before restocking or promoting these items.</div>`:''}
@@ -2893,8 +3141,13 @@ function buildInventory(){
         <button class="btn-add" onclick="exportInventoryCSV()">Export CSV</button>
       </div></div>
       <table class="a-table"><thead><tr><th>Product</th><th>Category</th><th>Current Stock</th><th>Level</th><th>Status</th><th>Expiry</th><th>Reorder Qty</th><th>Action</th></tr></thead>
-      <tbody id="inv-tbody">${renderInvRows()}</tbody></table></div>`;
+      <tbody id="inv-tbody">${renderInvRows()}</tbody></table></div>
+    <div class="tbl-wrap" style="margin-top:16px"><div class="tbl-head"><h3>↩ Returns & Damaged Items</h3></div>
+      <div style="padding:2px 18px 12px;font-size:12px;color:#64748B;line-height:1.6">When a rider brings back a refunded item: a <b>wrong item</b> means the product the customer ordered never really left the shelf, so it is <b>put back in stock</b>. A <b>damaged</b> item can't be sold again, so it is <b>written off</b> and not added back. You can change either choice on the Refunds screen.</div>
+      <table class="a-table"><thead><tr><th>Date</th><th>Product</th><th>Units</th><th>What happened</th><th>Order</th><th>Reason</th></tr></thead>
+      <tbody id="inv-stocklog-body">${stockLogRowsHtml()}</tbody></table></div>`;
   loadAlertSettings();
+  loadStockLog().then(updateStockLogUI);
 }
 
 /* ═══ EXPIRY ALERT EMAILS ═══
@@ -3111,6 +3364,109 @@ async function submitReview(oid){
   try { await Promise.all([loadOrders(), loadProducts()]); } catch(e){}
   renderOrders();
   if(typeof renderProducts==='function') renderProducts();
+}
+
+/* ═══ REFUNDS (customer) ═══
+   On a Delivered order the customer can report a wrong or damaged item: pick the item(s), say what
+   happened and add photos. The shop reviews it; if approved, a rider comes back to collect the item
+   and hand over the refund. The order card shows where the request stands at every step. */
+let myRefunds={};              // order id (database id) -> that order's refund request (cancelled ones are ignored)
+let refundDraft=null;          // {order, images:[]} while the form is open
+const REFUND_PHOTO_REASONS=['wrong_item','damaged'];
+
+async function loadRefunds(){
+  try {
+    const list=await apiFetch('/refunds/mine');
+    myRefunds={};
+    list.sort((a,b)=>a.id-b.id).forEach(r=>{ if(r.status!=='Cancelled') myRefunds[r.order_id]=r; });
+  } catch(e){ console.warn('Refunds not loaded:',e.message); }          // quiet: orders still work
+}
+async function refreshRefunds(){
+  const before=JSON.stringify(myRefunds);
+  await loadRefunds();
+  const page=document.getElementById('cpage-orders');
+  if(JSON.stringify(myRefunds)!==before&&page&&page.classList.contains('active')) renderOrders();
+}
+setInterval(()=>{ if(currentUser&&currentUser.role==='customer'&&!document.hidden) refreshRefunds(); },60000);
+
+function refundBlockHtml(o){
+  const r=myRefunds[o.dbId];
+  if(!r) return `<div class="refund-box"><button class="refund-open" onclick="openRefundModal(${o.dbId})">⚠️ Wrong or damaged item? Request a refund</button></div>`;
+  const items=(r.items||[]).map(i=>i.qty+' × '+escHtml(i.name)).join(', ');
+  const call=(r.rider&&r.rider.phone)?' <a class="trk-call" href="tel:'+String(r.rider.phone).replace(/[^0-9+]/g,'')+'">📞 '+escHtml(r.rider.phone)+'</a>':'';
+  if(r.status==='Requested') return `<div class="refund-box s-req">⏳ <b>Refund request sent</b> (${items}, ${fmtPeso(r.amount)}). The shop will review it and let you know. <button class="refund-link" onclick="cancelRefundRequest(${r.id})">Cancel request</button></div>`;
+  if(r.status==='Approved') return `<div class="refund-box s-ok">✅ <b>Refund approved</b> (${fmtPeso(r.amount)}). ${r.rider?'Rider <b>'+escHtml(r.rider.name)+'</b> will visit you to collect the item and give your refund.'+call:'A rider will be assigned shortly to collect the item.'}</div>`;
+  if(r.status==='Completed') return `<div class="refund-box s-ok">✅ <b>Refund completed</b> (${fmtPeso(r.amount)}). Thank you for your patience.</div>`;
+  if(r.status==='Rejected') return `<div class="refund-box s-no">❌ <b>Refund not approved.</b> ${escHtml(r.admin_note||'')}</div>`;
+  return '';
+}
+
+function openRefundModal(orderDbId){
+  const o=myOrders.find(x=>x.dbId===orderDbId); if(!o) return;
+  refundDraft={order:o,images:[]};
+  document.getElementById('refund-modal-title').textContent='Refund request · '+o.id;
+  document.getElementById('refund-items').innerHTML=(o.lines||[]).map(l=>
+    `<label class="refund-line"><input type="checkbox" value="${l.itemId}" onchange="refundRecalc()"><span>${l.qty} × ${escHtml(l.name)}</span><b>${fmtPeso(l.qty*l.price)}</b></label>`).join('');
+  document.getElementById('refund-reason').value='wrong_item';
+  document.getElementById('refund-comment').value='';
+  document.getElementById('refund-submit').disabled=false;
+  renderRefundPreviews(); refundRecalc();
+  document.getElementById('refund-modal-bg').classList.add('open');
+}
+function closeRefundModal(){
+  document.getElementById('refund-modal-bg').classList.remove('open');
+  refundDraft=null;
+}
+function refundSelectedIds(){
+  return [...document.querySelectorAll('#refund-items input:checked')].map(i=>parseInt(i.value));
+}
+function refundRecalc(){
+  const o=refundDraft&&refundDraft.order; if(!o) return;
+  const ids=new Set(refundSelectedIds());
+  const sum=(o.lines||[]).filter(l=>ids.has(l.itemId)).reduce((s,l)=>s+l.qty*l.price,0);
+  document.getElementById('refund-amount').textContent=fmtPeso(sum);
+  const need=REFUND_PHOTO_REASONS.includes(document.getElementById('refund-reason').value);
+  document.getElementById('refund-photo-hint').textContent=need?'(at least 1 photo is required)':'(optional)';
+}
+function renderRefundPreviews(){
+  const box=document.getElementById('refund-previews'), imgs=refundDraft?refundDraft.images:[];
+  box.innerHTML=imgs.map((src,i)=>`<div class="rev-thumb"><img src="${escHtml(src)}" alt="Photo"><button type="button" class="rev-thumb-x" title="Remove" onclick="removeRefundImage(${i})">×</button></div>`).join('');
+  document.getElementById('refund-addimg').style.display=imgs.length>=REVIEW_MAX_IMAGES?'none':'';
+}
+async function addRefundImages(input){
+  const files=[...(input.files||[])]; input.value='';
+  if(!refundDraft||!files.length) return;
+  for(const f of files){
+    if(refundDraft.images.length>=REVIEW_MAX_IMAGES){ showToast('You can add up to '+REVIEW_MAX_IMAGES+' photos.'); break; }
+    if(!f.type.startsWith('image/')){ showToast('Please choose an image file.'); continue; }
+    try { refundDraft.images.push(await compressImageFile(f)); }
+    catch(e){ showToast('⚠️ '+e.message); }
+  }
+  renderRefundPreviews();
+}
+function removeRefundImage(i){ if(refundDraft){ refundDraft.images.splice(i,1); renderRefundPreviews(); } }
+
+async function submitRefund(){
+  const d=refundDraft; if(!d) return;
+  const item_ids=refundSelectedIds();
+  const reason=document.getElementById('refund-reason').value;
+  const comment=document.getElementById('refund-comment').value.trim();
+  if(!item_ids.length){ showToast('Choose which item(s) have a problem.'); return; }
+  if(REFUND_PHOTO_REASONS.includes(reason)&&!d.images.length){ showToast('Please add at least one photo that shows the problem.'); return; }
+  if(reason==='other'&&comment.length<5){ showToast('Please describe the problem.'); return; }
+  const btn=document.getElementById('refund-submit'); btn.disabled=true;
+  try { await apiFetch('/refunds',{ method:'POST', body: JSON.stringify({ order_id:d.order.dbId, reason, comment, item_ids, images:d.images }) }); }
+  catch(e){ showToast('⚠️ '+e.message); btn.disabled=false; return; }
+  closeRefundModal();
+  showToast('✅ Refund request sent. We will update you here and by email.');
+  await loadRefunds(); renderOrders();
+}
+async function cancelRefundRequest(id){
+  if(!confirm('Cancel your refund request?')) return;
+  try { await apiFetch('/refunds/'+id+'/cancel',{ method:'POST' }); }
+  catch(e){ showToast('⚠️ '+e.message); return; }
+  showToast('Refund request cancelled.');
+  await loadRefunds(); renderOrders();
 }
 
 /* ═══ TRACK MY RIDER (customer) ═══
@@ -3662,11 +4018,11 @@ async function doLogin(){
     document.getElementById('prof-avatar-big').textContent=acc.initials;
     document.getElementById('c-username').textContent=acc.name.split(' ')[0];
     applyProfileToUI(acc);
-    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers]]);
+    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers], ['refunds',loadRefunds]]);
     loadCartFromStorage();updatePill();buildShop();renderAddrList();buildRecommendations();updateWishlistBadge();updateNotifBell();renderWishlist();
   } else {
     document.getElementById('screen-admin').classList.remove('hidden');
-    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers]]);
+    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers], ['refunds_done',loadCompletedRefunds]]);
     buildAdminAll();
   }
 }
@@ -3709,12 +4065,55 @@ async function tryRestoreSession(){
     document.getElementById('prof-avatar-big').textContent=acc.initials;
     document.getElementById('c-username').textContent=acc.name.split(' ')[0];
     applyProfileToUI(acc);
-    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers]]);
+    await loadAllData([['products',loadProducts], ['wishlist',loadWishlist], ['orders',loadOrders], ['addresses',loadAddresses], ['notifications',loadNotifications], ['bestsellers',loadBestSellers], ['refunds',loadRefunds]]);
     loadCartFromStorage();updatePill();buildShop();renderAddrList();buildRecommendations();updateWishlistBadge();updateNotifBell();renderWishlist();
   } else {
     document.getElementById('screen-admin').classList.remove('hidden');
-    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers]]);
+    await loadAllData([['products',loadProducts], ['orders',loadOrders], ['customers',loadCustomers], ['bestsellers',loadAdminBestSellers], ['refunds_done',loadCompletedRefunds]]);
     buildAdminAll();
   }
 }
+/* ═══ CONTINUE WITH GOOGLE ═══
+   The server says whether Google sign-in is set up (GOOGLE_CLIENT_ID). If it is, the official Google
+   button appears under the Sign In and sign-up buttons. When the customer picks their Google account,
+   Google hands the page a signed token; the server checks it and answers like a normal log-in. */
+let googleStarted=false;
+function loadGoogleScript(){
+  return new Promise((resolve,reject)=>{
+    if(window.google&&window.google.accounts&&window.google.accounts.id) return resolve();
+    const s=document.createElement('script');
+    s.src='https://accounts.google.com/gsi/client'; s.async=true; s.defer=true;
+    s.onload=()=>resolve(); s.onerror=()=>reject(new Error('Google could not be loaded'));
+    document.head.appendChild(s);
+  });
+}
+async function initGoogleSignIn(){
+  if(googleStarted) return;
+  let cfg;
+  try { cfg=await apiFetch('/auth/google/config'); } catch(e){ return; }     // quiet: e-mail log-in still works
+  if(!cfg||!cfg.client_id) return;                                             // not set up: buttons stay hidden
+  googleStarted=true;
+  try { await loadGoogleScript(); } catch(e){ googleStarted=false; console.warn(e.message); return; }
+  window.google.accounts.id.initialize({ client_id: cfg.client_id, callback: onGoogleCredential });
+  ['login','signup'].forEach(where=>{
+    window.google.accounts.id.renderButton(document.getElementById('g-btn-'+where),
+      { type:'standard', theme:'outline', size:'large', text:'continue_with', shape:'rectangular', logo_alignment:'left', width:300 });
+    document.getElementById('g-wrap-'+where).classList.remove('hidden');
+  });
+}
+async function onGoogleCredential(resp){
+  ['g-err-login','g-err-signup'].forEach(id=>{ document.getElementById(id).style.display='none'; });
+  let data;
+  try {
+    data=await apiFetch('/auth/google',{ method:'POST', body: JSON.stringify({ credential: resp.credential }) });
+  } catch(e){
+    ['g-err-login','g-err-signup'].forEach(id=>{ const el=document.getElementById(id); el.textContent='❌ '+(e.message||'Google sign-in failed. Please try again.'); el.style.display='block'; });
+    return;
+  }
+  authToken=data.access_token;
+  localStorage.setItem('gvci_token',authToken);
+  await tryRestoreSession();                  // the same path as opening the site while already signed in
+}
+
 tryRestoreSession().then(handlePaymentRedirect);
+initGoogleSignIn();
