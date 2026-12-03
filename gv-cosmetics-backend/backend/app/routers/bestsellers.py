@@ -5,7 +5,8 @@ Best Sellers: the Top 10 products, worked out automatically from real sales and 
   GET /bestsellers/admin    -> the same ranking with units sold and the score (admin only)
 
 How the ranking works (nothing to set by hand):
-  * Units sold in the last BESTSELLER_DAYS days (default 30) from orders that were not cancelled.
+  * Units sold in the last BESTSELLER_DAYS days (default 30) from orders that were not cancelled,
+    minus the units of any refund completed in that period.
   * The average star rating from customers' reviews. A product with only a review or two is not
     treated as a perfect 5.0: its average is pulled toward the shop-wide average until it has a few
     reviews, so a single review counts for much less than many. Unreviewed products count as average.
@@ -109,6 +110,14 @@ def compute_best_sellers(db: Session, force: bool = False) -> dict:
         for item in order.items:
             if item.product_id:
                 units[item.product_id] = units.get(item.product_id, 0) + (item.quantity or 0)
+
+    # Refunded items no longer count as sold (refunds completed inside the same period)
+    for rf in db.query(models.RefundRequest).filter(models.RefundRequest.status == "Completed").all():
+        if rf.completed_at and rf.completed_at >= cutoff:
+            for it in rf.items:
+                pid = it.get("product_id")
+                if pid:
+                    units[pid] = max(0, units.get(pid, 0) - (it.get("qty") or 0))
 
     rating_totals: Dict[int, list] = {}
     for r in db.query(models.Rating).all():
