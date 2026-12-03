@@ -50,18 +50,37 @@
       <div class="forgot-row"><a href="#" onclick="showForgot();return false;">Forgot password?</a></div>
       <div class="err-msg" id="err-msg">❌ Invalid email or password. Please try again.</div>
       <button class="login-btn" onclick="doLogin()">Sign In →</button>
+      <div class="g-wrap hidden" id="g-wrap-login">
+        <div class="g-or"><span>or</span></div>
+        <div class="g-btn" id="g-btn-login"></div>
+        <div class="err-msg" id="g-err-login"></div>
+      </div>
       <div class="login-switch">New here? <a href="#" onclick="showSignup();return false;">Create an account</a></div>
       <div class="login-footer">GV Cosmetics Inc. © 2025 · Cagayan de Oro Branch</div>
     </div>
     <div id="signup-form-wrap" class="hidden">
       <h2>Create your account</h2>
-      <p>Sign up to start shopping at GV Cosmetics. Accounts are created as customers.</p>
+      <p id="su-intro">Sign up to start shopping at GV Cosmetics. We'll email you a 6-digit code to confirm your email address, and your account is ready as soon as you type it in.</p>
+      <div id="su-step1">
       <div class="field"><label>Full Name</label><input type="text" id="su-name" placeholder="Juan Dela Cruz"></div>
       <div class="field"><label>Email Address</label><input type="email" id="su-email" placeholder="you@example.com"></div>
       <div class="field"><label>Password</label><input type="password" id="su-pass" placeholder="At least 6 characters"></div>
       <div class="field"><label>Confirm Password</label><input type="password" id="su-pass2" placeholder="••••••••" onkeydown="if(event.key==='Enter')doRegister()"></div>
       <div class="err-msg" id="su-err"></div>
-      <button class="login-btn" onclick="doRegister()">Create Account →</button>
+      <button class="login-btn" id="su-btn" onclick="doRegister()">Send me a code →</button>
+      <div class="g-wrap hidden" id="g-wrap-signup">
+        <div class="g-or"><span>or sign up faster</span></div>
+        <div class="g-btn" id="g-btn-signup"></div>
+        <div class="err-msg" id="g-err-signup"></div>
+      </div>
+      </div>
+      <div id="su-step2" class="hidden">
+        <div class="ok-msg" id="su-ok"></div>
+        <div class="field"><label>6-digit code</label><input type="text" id="su-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456" oninput="this.value=this.value.replace(/\D/g,'')" onkeydown="if(event.key==='Enter')suConfirm()"></div>
+        <div class="err-msg" id="su-err2"></div>
+        <button class="login-btn" id="su-confirm-btn" onclick="suConfirm()">Create my account →</button>
+        <div class="login-switch"><a href="#" id="su-resend" onclick="suResend();return false;">Resend code</a> · <a href="#" onclick="suBack();return false;">Wrong email? Go back</a></div>
+      </div>
       <div class="login-switch">Already have an account? <a href="#" onclick="showLoginForm();return false;">Sign in</a></div>
       <div class="login-footer">GV Cosmetics Inc. © 2025 · Cagayan de Oro Branch</div>
     </div>
@@ -424,6 +443,7 @@
       <div class="a-item" id="a-item-orders" onclick="aPanel('orders',this)">Orders</div>
       <div class="a-item" id="a-item-packing" onclick="aPanel('packing',this)">Packing</div>
       <div class="a-item" id="a-item-deliveries" onclick="aPanel('deliveries',this)">Deliveries</div>
+      <div class="a-item" id="a-item-refunds" onclick="aPanel('refunds',this)">Refunds</div>
       <div class="a-item" onclick="aPanel('customers',this)">Customers</div>
       <div class="a-item" onclick="aPanel('approvals',this)">Pending Approvals</div>
       <div class="a-item" onclick="aPanel('inventory',this)">Inventory</div>
@@ -435,6 +455,7 @@
       <div id="ap-orders" class="a-panel"></div>
       <div id="ap-packing" class="a-panel"></div>
       <div id="ap-deliveries" class="a-panel"></div>
+      <div id="ap-refunds" class="a-panel"></div>
       <div id="ap-customers" class="a-panel"></div>
       <div id="ap-approvals" class="a-panel"></div>
       <div id="ap-inventory" class="a-panel"></div>
@@ -563,6 +584,32 @@ document.addEventListener('DOMContentLoaded', function(){
     <div class="track-status" id="track-status"></div>
     <div id="track-map"></div>
     <div class="track-foot">Map © OpenStreetMap contributors · Updates every 15 seconds</div>
+  </div>
+</div>
+
+<!-- ═══ REFUND REQUEST (customer) ═══ -->
+<div class="refund-modal-bg" id="refund-modal-bg" onclick="if(event.target===this)closeRefundModal()">
+  <div class="refund-modal">
+    <button class="im-close pm-close" onclick="closeRefundModal()">✕</button>
+    <div class="refund-title" id="refund-modal-title">Request a refund</div>
+    <div class="refund-body">
+      <label class="refund-lbl">1. Which item(s) have a problem?</label>
+      <div id="refund-items"></div>
+      <label class="refund-lbl">2. What is the problem?</label>
+      <select id="refund-reason" class="refund-input" onchange="refundRecalc()">
+        <option value="wrong_item">Wrong item received</option>
+        <option value="damaged">Item is damaged</option>
+        <option value="other">Other problem</option>
+      </select>
+      <label class="refund-lbl">3. Tell us what happened</label>
+      <textarea id="refund-comment" class="refund-input" rows="3" maxlength="1000" placeholder="For example: I ordered the 10g gel but received the 16g."></textarea>
+      <label class="refund-lbl">4. Add photos <span id="refund-photo-hint" class="refund-hint"></span></label>
+      <div class="rev-prev" id="refund-previews"></div>
+      <label class="rev-addimg" id="refund-addimg">📷 Add photo<input type="file" accept="image/*" multiple style="display:none" onchange="addRefundImages(this)"></label>
+      <div class="refund-sum">Refund amount: <b id="refund-amount">₱0.00</b></div>
+      <div class="refund-note">If the shop approves it, a rider will come back to collect the item and give your refund. We'll keep you updated here and by email.</div>
+      <button class="review-submit refund-send" id="refund-submit" onclick="submitRefund()">Send refund request</button>
+    </div>
   </div>
 </div>
 
