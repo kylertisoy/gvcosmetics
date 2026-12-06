@@ -93,3 +93,4 @@ class ProductOut(ProductBase):
     avg_rating: float = 0.0
     rating_count: int = 0
 
+
