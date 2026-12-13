@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
 from .database import Base, engine
-from .routers import auth, products, orders, addresses, wishlist, notifications, customers, analytics, payments, admin_email, password_reset, inventory_alerts, delivery, bestsellers, customer_segments, refunds, signup_verification, google_login
+from .routers import auth, products, orders, addresses, wishlist, notifications, customers, analytics, payments, admin_email, password_reset, inventory_alerts, delivery, bestsellers, customer_segments, refunds, signup_verification, google_login, historical_analytics
 
 load_dotenv()
 
@@ -71,6 +71,7 @@ app.include_router(customer_segments.router)
 app.include_router(refunds.router)
 app.include_router(signup_verification.router)
 app.include_router(google_login.router)
+app.include_router(historical_analytics.router)
 
 # Expiry alerts run by themselves: a check shortly after startup, then every few hours
 inventory_alerts.start_scheduler()
